@@ -1,0 +1,6 @@
+{
+  "name": "Animal Identifier AI",
+  "description": "Upload or snap a photo of any animal on mobile or desktop to identify its common name, scientific name, habitat, food habits, and interesting facts with Gemini AI.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
