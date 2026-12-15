@@ -18,6 +18,7 @@ import {
 
 const HISTORY_STORAGE_KEY = 'animal-identifier-ai:history:v1';
 const MAX_HISTORY_ITEMS = 6;
+const IDENTIFY_TIMEOUT_MS = 60_000;
 
 function loadHistory(): IdentificationHistoryItem[] {
   try {
@@ -44,6 +45,7 @@ export default function App() {
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const resultAnchorRef = useRef<HTMLDivElement | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const requestIdRef = useRef(0);
 
   const [currentImage, setCurrentImage] = useState<ProcessedImage | null>(null);
   const [activeSampleId, setActiveSampleId] = useState<string | null>(null);
@@ -53,10 +55,16 @@ export default function App() {
   const [result, setResult] = useState<AnimalIdentification | null>(null);
   const [history, setHistory] = useState<IdentificationHistoryItem[]>(() => loadHistory());
 
-  const runIdentification = useCallback(async (image: ProcessedImage) => {
+  const runIdentification = useCallback(async (image: ProcessedImage, requestId: number) => {
     abortControllerRef.current?.abort();
     const controller = new AbortController();
     abortControllerRef.current = controller;
+
+    let timedOut = false;
+    const timeoutTimer = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, IDENTIFY_TIMEOUT_MS);
 
     setIsLoading(true);
     setError(null);
@@ -64,7 +72,9 @@ export default function App() {
     setLoadingStep('Sending photo securely to Gemini AI…');
 
     const stepTimer = window.setTimeout(() => {
-      setLoadingStep('Identifying species, habitat, and diet…');
+      if (requestIdRef.current === requestId) {
+        setLoadingStep('Identifying species, habitat, and diet…');
+      }
     }, 1800);
 
     try {
@@ -80,15 +90,24 @@ export default function App() {
         signal: controller.signal,
       });
 
-      const payload = (await response.json().catch(() => ({}))) as {
-        result?: AnimalIdentification;
-        error?: string;
-      };
+      const rawBody = await response.text();
+      let payload: { result?: AnimalIdentification; error?: string } = {};
+      if (rawBody) {
+        try {
+          payload = JSON.parse(rawBody) as { result?: AnimalIdentification; error?: string };
+        } catch {
+          payload = {};
+        }
+      }
+
+      if (requestIdRef.current !== requestId) {
+        return;
+      }
 
       if (!response.ok) {
         throw new Error(
           payload.error ||
-            'The server could not finish identifying this photo. Please try again in a moment.',
+            `The server returned an error (${response.status}) while identifying this photo. Please try again in a moment.`,
         );
       }
 
@@ -112,6 +131,15 @@ export default function App() {
         });
       }
     } catch (err) {
+      if (requestIdRef.current !== requestId) {
+        return;
+      }
+      if (timedOut) {
+        setError(
+          'Identification timed out before the server responded. Please check your connection and tap Try Again.',
+        );
+        return;
+      }
       if (err instanceof DOMException && err.name === 'AbortError') {
         return;
       }
@@ -126,7 +154,11 @@ export default function App() {
       }
     } finally {
       window.clearTimeout(stepTimer);
+      window.clearTimeout(timeoutTimer);
       if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
+      if (requestIdRef.current === requestId) {
         setIsLoading(false);
       }
     }
@@ -140,6 +172,9 @@ export default function App() {
 
   const handleFileSelected = useCallback(
     async (file: File) => {
+      abortControllerRef.current?.abort();
+      const requestId = ++requestIdRef.current;
+
       setActiveSampleId(null);
       setError(null);
       setResult(null);
@@ -148,9 +183,11 @@ export default function App() {
 
       try {
         const processed = await processImageFile(file);
+        if (requestIdRef.current !== requestId) return;
         setCurrentImage(processed);
-        await runIdentification(processed);
+        await runIdentification(processed, requestId);
       } catch (err) {
+        if (requestIdRef.current !== requestId) return;
         setIsLoading(false);
         setError(
           err instanceof Error
@@ -164,6 +201,9 @@ export default function App() {
 
   const handleSelectSample = useCallback(
     async (sample: SamplePhoto) => {
+      abortControllerRef.current?.abort();
+      const requestId = ++requestIdRef.current;
+
       setActiveSampleId(sample.id);
       setError(null);
       setResult(null);
@@ -174,9 +214,11 @@ export default function App() {
 
       try {
         const processed = await processSampleImageUrl(sample.imageUrl, sample.label);
+        if (requestIdRef.current !== requestId) return;
         setCurrentImage(processed);
-        await runIdentification(processed);
+        await runIdentification(processed, requestId);
       } catch (err) {
+        if (requestIdRef.current !== requestId) return;
         setIsLoading(false);
         setError(
           err instanceof Error
@@ -189,6 +231,7 @@ export default function App() {
   );
 
   const handleClear = () => {
+    requestIdRef.current += 1;
     abortControllerRef.current?.abort();
     setCurrentImage(null);
     setActiveSampleId(null);
@@ -199,7 +242,8 @@ export default function App() {
 
   const handleRetry = () => {
     if (currentImage) {
-      void runIdentification(currentImage);
+      const requestId = ++requestIdRef.current;
+      void runIdentification(currentImage, requestId);
     }
   };
 
@@ -208,6 +252,7 @@ export default function App() {
   };
 
   const handleSelectHistory = (item: IdentificationHistoryItem) => {
+    requestIdRef.current += 1;
     abortControllerRef.current?.abort();
     setIsLoading(false);
     setError(null);
